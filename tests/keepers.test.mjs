@@ -255,3 +255,49 @@ test('sponsor checks funding under the same lock and enforces durable rate limit
  deps.clients.publicClient.getBalance=async()=>10000000000000000n;
  await sponsor({method:'POST',body:{burnerAddress:P}},res);assert.equal(res.code,200);assert.equal(res.data.sponsored,false);
 });
+
+test('first submission skips speculative receipt lookups, recovery verifies the saved hash first', async () => {
+ const fresh=signerFixture();
+ let reads=0;
+ fresh.clients.publicClient.getTransactionReceipt=async()=>{reads++;return null;};
+ await withSigner(fresh.clients,send=>send({to:Y}));
+ assert.equal(reads,0);
+ assert.equal(fresh.events.filter(x=>x==='broadcast').length,1);
+ const pending=signerFixture({pending:true});
+ pending.clients.publicClient.getTransactionReceipt=async()=>{reads++;return {transactionHash:pending.hash,status:'success'};};
+ await withSigner(pending.clients,async()=>{});
+ assert.equal(reads,1);
+ assert(!pending.events.includes('broadcast'));
+ assert(pending.events.includes('clear_tx'));
+});
+
+test('server signer uses the database journal even in an isolate with a window global', async () => {
+ const {chainClients}=await import('../supabase/functions/_shared/signer.js');
+ const {pendingTransaction,clearPendingTransaction}=await import('../src/services/baseTransport.mjs');
+ const originalFetch=globalThis.fetch, originalWindow=Object.getOwnPropertyDescriptor(globalThis,'window');
+ const key='0x'+'03'.repeat(32), account=privateKeyToAccount(key);
+ const seen=[];
+ try {
+  globalThis.window=globalThis;
+  globalThis.fetch=async (_url, init)=>{
+   const {id,method,params}=JSON.parse(init.body);
+   assert.equal(method,'eth_sendRawTransaction');
+   seen.push(keccak256(params[0]));
+   return Response.json({jsonrpc:'2.0',id,result:seen.at(-1)});
+  };
+  const settings={BASE_SEPOLIA_RPC_URL:'https://mock.invalid',PRIVATE_KEY:key,VELO_SPONSOR_PRIVATE_KEY:key};
+  for(const nonce of [1,2,3,4]){
+   const clients=chainClients(k=>settings[k],true,nonce>2);
+   const raw=await account.signTransaction({to:account.address,value:0n,gas:21000n,
+    nonce,maxFeePerGas:1000000n,maxPriorityFeePerGas:1n,chainId:84532,type:'eip1559'});
+   assert.equal(await clients.publicClient.sendRawTransaction({serializedTransaction:raw}),keccak256(raw));
+  }
+  assert.equal(seen.length,4);
+  assert.equal(pendingTransaction(account.address),null);
+ } finally {
+  if(seen.length)clearPendingTransaction(account.address,seen[0]);
+  globalThis.fetch=originalFetch;
+  if(originalWindow) Object.defineProperty(globalThis,'window',originalWindow);
+  else delete globalThis.window;
+ }
+});

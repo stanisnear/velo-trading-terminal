@@ -36,6 +36,14 @@ Keep the app, public guide and landing page aligned on markets, fees and sharing
 
 Do not put signer, provider or service-role secrets in `VITE_*`, screenshots, logs or funding attachments. The public anon key is not a service-role key. Operator/keeper signing keys are server-side; the user's browser trading key is a separate full-key security risk described in [Architecture](ARCHITECTURE.md).
 
+## Rotating the Pyth credential
+
+1. Set the same new `PYTH_API_KEY` in the production `velo-pyth-proxy` Worker secret and in the VELO Main Supabase Edge Function secrets. These are independent. The Worker serves the chart and signed price requests. Supabase serves automated order checks.
+2. Reload the signed-in terminal. Check historical candles and a moving Pyth mark. Confirm successful responses for history, latest and stream in Worker logs. Check for feed-specific denials too.
+3. Check all three scheduled jobs for the active V4 engine in `velo_internal.keeper_runs`. Verify confirmed receipts when jobs execute. Revoke the retired credential once both services work.
+
+The server signer records pending transactions in Postgres. Do not enable the browser journal in Edge Functions, even when the runtime exposes a window global. A stale in-memory record can block the next broadcast long enough for the signed price to expire.
+
 ## Local checks
 
 Use the Node version required by the locked dependencies (the UI test suite uses jsdom 27; Node 22.12+ is a suitable supported runtime).

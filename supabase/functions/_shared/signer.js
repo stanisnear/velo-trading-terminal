@@ -6,7 +6,9 @@ import { baseSepoliaTransport } from '../../../src/services/baseTransport.mjs';
 
 export function chainClients(getEnv, needsSigner = false, sponsorOnly = false) {
   const rpc = httpsSetting(getEnv('VITE_BASE_SEPOLIA_RPC_URL') || getEnv('BASE_SEPOLIA_RPC_URL'), 'RPC');
-  const transport = baseSepoliaTransport(rpc.href);
+  // Edge isolates can expose window. Only the browser clears its in-memory
+  // journal. Server retries and confirmations use the database lock below.
+  const transport = baseSepoliaTransport(rpc.href, { journal: false });
   const publicClient = createPublicClient({ chain: baseSepolia, transport });
   if (!needsSigner) return { publicClient };
   const sponsorKey = getEnv('VELO_SPONSOR_PRIVATE_KEY');
@@ -28,13 +30,17 @@ export async function withSigner({ db, publicClient, walletClient, account }, ac
   const lease = await db('claim_signer', common);
   if (lease.busy) throw new RuntimeError('SIGNER_BUSY');
   let nonceFloor = 0;
-  const confirm = async (hash, raw) => {
+  const confirm = async (hash, raw, recovery) => {
     let receipt;
-    try { receipt = await publicClient.getTransactionReceipt({ hash }); } catch { /* not mined yet */ }
+    // The nonce floor was checked under this lock before signing. Only
+    // recovered bytes can have a receipt before their first send in this run.
+    if (recovery) {
+      try { receipt = await publicClient.getTransactionReceipt({ hash }); } catch { /* not mined yet */ }
+    }
     if (!receipt) {
       // A confirmed checkpoint proves a reused nonce can never execute. Do not
       // leave that failed intent permanently blocking every future transaction.
-      if (lease.lastHash && lease.lastStatus !== 'replaced') {
+      if (recovery && lease.lastHash && lease.lastStatus !== 'replaced') {
         const previous = await publicClient.getTransaction({ hash:lease.lastHash });
         if (previous.blockNumber !== null && previous.hash.toLowerCase() !== hash.toLowerCase()
           && previous.nonce === parseTransaction(raw).nonce) {
@@ -56,7 +62,7 @@ export async function withSigner({ db, publicClient, walletClient, account }, ac
     if (await publicClient.getChainId() !== 84532) throw new RuntimeError('WRONG_CHAIN');
     if (lease.pendingHash) {
       const recoveredNonce = parseTransaction(lease.pendingRaw).nonce;
-      await confirm(lease.pendingHash, lease.pendingRaw);
+      await confirm(lease.pendingHash, lease.pendingRaw, true);
       nonceFloor = recoveredNonce + 1;
     }
     if (lease.lastHash && lease.lastStatus !== 'replaced') {
@@ -78,7 +84,7 @@ export async function withSigner({ db, publicClient, walletClient, account }, ac
       const hash = keccak256(raw);
       await db('record_tx', { ...common, hash, raw });
       // Never return raw signed bytes or private keys to clients/logs.
-      const result=await confirm(hash, raw);
+      const result=await confirm(hash, raw, false);
       nonceFloor=pending+1;
       return result;
     });

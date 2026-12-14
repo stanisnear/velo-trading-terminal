@@ -148,7 +148,7 @@ export function resilientRequest(primary, backup, { journal = false } = {}) {
   };
 }
 
-export function baseSepoliaTransport(primaryUrl = 'https://sepolia.base.org') {
+export function baseSepoliaTransport(primaryUrl = 'https://sepolia.base.org', { journal = typeof window !== 'undefined' } = {}) {
   // Older Pages build settings explicitly pinned this public fallback. Prefer
   // the verified primary without overriding a dedicated operator-supplied RPC.
   if (primaryUrl.replace(/\/$/, '') === 'https://base-sepolia-rpc.publicnode.com') primaryUrl = 'https://sepolia.base.org';
@@ -157,6 +157,6 @@ export function baseSepoliaTransport(primaryUrl = 'https://sepolia.base.org') {
     const backupUrl = new URL(primaryUrl).hostname === 'sepolia.base.org'
       ? 'https://base-sepolia-rpc.publicnode.com' : 'https://sepolia.base.org';
     const backup = http(backupUrl, { timeout: 6000, retryCount: 0 })(options);
-    return custom({ request: resilientRequest(primary.request, backup.request, { journal: typeof window !== 'undefined' }) }, { key: 'velo-base', name: 'VELO Base Sepolia', retryCount: 0 })(options);
+    return custom({ request: resilientRequest(primary.request, backup.request, { journal }) }, { key: 'velo-base', name: 'VELO Base Sepolia', retryCount: 0 })(options);
   };
 }
